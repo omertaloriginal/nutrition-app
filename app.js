@@ -22,7 +22,28 @@ function el(tag, props = {}, ...kids) {
   n.append(...kids.flat().filter((k) => k != null && k !== false));
   return n;
 }
-const show = (...kids) => $app.replaceChildren(el("div", { className: "stack" }, ...kids));
+let shown = "";
+function show(...kids) {
+  const fresh = shown !== screen; shown = screen;
+  $app.dataset.screen = screen; $app.className = fresh ? "in" : "";
+  $app.replaceChildren(el("div", { className: "stack" }, ...kids));
+  if (fresh) scrollTo(0, 0);
+}
+const ICONS = { right: "M9 5l7 7-7 7", left: "M15 5l-7 7 7 7", gear: "M4 7h9m5 0h2M4 17h2m5 0h9M13 7a2.5 2.5 0 105 0 2.5 2.5 0 10-5 0M6 17a2.5 2.5 0 105 0 2.5 2.5 0 10-5 0" };
+function svg(tag, attrs, ...kids) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  n.append(...kids); return n;
+}
+const icon = (name, size = 22) => svg("svg", { viewBox: "0 0 24 24", width: size, height: size, fill: "none", stroke: "currentColor", "stroke-width": 2.2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
+const nav = (title, label, back, arrow = true) => el("div", { className: "nav" }, el("button", { className: "link", onclick: back }, arrow && icon("right", 20), label), el("h1", {}, title));
+// טבעת: חלקו של כל רכיב בקלוריות
+function ring(parts) {
+  const C = 2 * Math.PI * 43, sum = parts.reduce((t, [, v]) => t + v, 0), live = parts.filter(([, v]) => v > 0), gap = live.length > 1 ? 3 : 0;
+  let at = 0;
+  return svg("svg", { viewBox: "0 0 100 100", "aria-hidden": "true" }, svg("circle", { class: "track", cx: 50, cy: 50, r: 43 }),
+    ...(sum > 0 ? live.map(([c, v]) => { const len = (v / sum) * C, n = svg("circle", { class: c, cx: 50, cy: 50, r: 43, "stroke-dasharray": `${Math.max(1, len - gap)} ${C}`, "stroke-dashoffset": -at }); at += len; return n; }) : []));
+}
 let toastTimer;
 function toast(msg) { $toast.textContent = msg; $toast.className = "on"; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($toast.className = ""), 4000); }
 async function busy(btn, label, fn) {
@@ -76,41 +97,61 @@ async function dayScreen() {
   const go = (d) => { if (d && d <= localDay()) { day = d; dayScreen(); } };
   const title = day === max ? "היום" : day === shiftDay(max, -1) ? "אתמול" : new Date(day + "T12:00").toLocaleDateString("he-IL", { weekday: "long" });
   const head = [
-    el("div", { className: "row" }, el("h1", {}, title), el("button", { className: "link", onclick: settingsScreen }, "הגדרות")),
+    el("div", { className: "row" }, el("h1", {}, title), el("button", { className: "round", "aria-label": "הגדרות", onclick: settingsScreen }, icon("gear"))),
     members.length > 1 && seg(members.map((m) => [m.user_id, m.display_name]), viewing, (v) => { viewing = v; dayScreen(); }),
     el("div", { className: "row day" },
-      el("button", { "aria-label": "היום הקודם", onclick: () => go(shiftDay(day, -1)) }, "‹"),
+      el("button", { className: "round", "aria-label": "היום הקודם", onclick: () => go(shiftDay(day, -1)) }, icon("right")),
       el("input", { type: "date", value: day, max, "aria-label": "תאריך", onchange: (e) => go(e.target.value) }),
-      el("button", { "aria-label": "היום הבא", disabled: day >= max, onclick: () => go(shiftDay(day, 1)) }, "›")),
+      el("button", { className: "round", "aria-label": "היום הבא", disabled: day >= max, onclick: () => go(shiftDay(day, 1)) }, icon("left"))),
   ];
   if (error) { show(head, el("div", { className: "card stack" }, el("p", {}, "לא הצלחנו לטעון את היום הזה."), el("button", { className: "primary", onclick: dayScreen }, "לנסות שוב"))); return; }
   const sum = (k, rows = data) => rows.reduce((t, e) => t + Number(e[k]), 0);
-  const energy = MACROS.reduce((t, [k, , , f]) => t + sum(k) * f, 0);
   const mine = viewing === me;
   show(head,
-    el("section", { className: "card" },
-      el("p", { className: "kcal" }, Math.round(sum("kcal")).toLocaleString("he-IL"), el("small", {}, "קלוריות")),
-      el("div", { className: "bar", "aria-hidden": "true" }, energy > 0 && MACROS.map(([k, , c, f]) => { const i = el("i", { className: c }); i.style.width = (sum(k) * f / energy) * 100 + "%"; return i; })),
-      el("div", { className: "macros" }, MACROS.map(([k, t, c]) => el("div", {}, el("b", {}, Math.round(sum(k)) + " ג׳"), el("span", { className: "dot " + c }), t)))),
-    mine && el("button", { className: "primary", onclick: addScreen }, "הוספת אוכל"),
+    el("section", { className: "card sum" },
+      el("div", { className: "ring" }, ring(MACROS.map(([k, , c, f]) => [c, sum(k) * f])), el("p", { className: "kcal" }, Math.round(sum("kcal")).toLocaleString("he-IL"), el("small", {}, "קלוריות"))),
+      el("div", { className: "macros" }, MACROS.map(([k, t, c]) => el("div", {}, el("span", {}, el("span", { className: "dot " + c }), t), el("b", {}, Math.round(sum(k)) + " ג׳"))))),
+    mine && el("div", { className: "dock" }, el("button", { className: "primary", onclick: addScreen }, "הוספת אוכל")),
     data.length ? Object.entries(MEALS).map(([m, t]) => {
       const rows = data.filter((e) => e.meal === m);
-      return rows.length > 0 && el("section", { className: "card" },
+      return rows.length > 0 && el("section", { className: "group" },
         el("div", { className: "row" }, el("h2", {}, t), el("span", { className: "muted" }, Math.round(sum("kcal", rows)) + " קל׳")),
-        rows.map((e) => el(mine ? "button" : "div", { className: "entry", ...(mine ? { onclick: () => reviewScreen([{ ...e }], e.meal, e.id) } : {}) },
+        el("div", { className: "card list" }, rows.map((e) => el(mine ? "button" : "div", { className: "entry", ...(mine ? { onclick: () => reviewScreen([{ ...e }], e.meal, e.id) } : {}) },
           el("span", {}, e.name, el("span", { className: "muted" }, [e.grams != null && r1(e.grams) + " ג׳", "ח " + r1(e.protein), "פ " + r1(e.carbs), "ש " + r1(e.fat)].filter(Boolean).join(" · "))),
-          el("b", {}, Math.round(e.kcal)))));
+          el("span", { className: "end" }, Math.round(e.kcal), mine && icon("left", 16))))));
     }) : el("p", { className: "muted center" }, mine ? "עוד לא הוזן אוכל ביום הזה." : "לא הוזן אוכל ביום הזה."));
 }
 
+// מקטין את התמונה לפני השליחה. הציור מחדש גם מוחק ממנה את פרטי המיקום
+async function shrink(file) {
+  const src = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = src; await img.decode();
+    const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.8);
+  } finally { URL.revokeObjectURL(src); }
+}
 let mode = "text";
-const draft = { text: "", foods: [{ name: "", grams: "" }] };
-const resetDraft = () => { draft.text = ""; draft.foods = [{ name: "", grams: "" }]; };
+const draft = { photo: "", note: "", text: "", foods: [{ name: "", grams: "" }] };
+const resetDraft = () => { draft.photo = draft.note = draft.text = ""; draft.foods = [{ name: "", grams: "" }]; };
 function addScreen() {
   screen = "add";
   const err = el("p", { className: "err", role: "alert" });
   let body;
-  if (mode === "text") {
+  if (mode === "photo") {
+    const file = el("input", { type: "file", accept: "image/*", hidden: true, onchange: async () => {
+      if (!file.files[0]) return;
+      err.textContent = "";
+      try { draft.photo = await shrink(file.files[0]); if (screen === "add" && mode === "photo") addScreen(); }
+      catch (e) { console.error(e); err.textContent = "לא הצלחתי לפתוח את התמונה. נסה תמונה אחרת."; }
+    } });
+    const choose = el("button", { className: draft.photo ? "link" : "primary", onclick: () => file.click() }, draft.photo ? "החלפת תמונה" : "צילום או בחירת תמונה");
+    const note = field("מה לא רואים בתמונה? (לא חובה)", { value: draft.note, maxLength: 300, placeholder: "למשל: טוגן בשתי כפות שמן", oninput: (e) => (draft.note = e.target.value) });
+    const btn = draft.photo && el("button", { className: "primary", onclick: () => analyze(btn, err, draft.note.trim(), draft.photo.split(",")[1]) }, "ניתוח התמונה");
+    body = [file, draft.photo && el("img", { className: "photo", src: draft.photo, alt: "התמונה שנבחרה" }), choose, draft.photo && note.node, err, btn];
+  } else if (mode === "text") {
     const box = el("textarea", { maxLength: 1000, value: draft.text, placeholder: "למשל: שתי ביצים מקושקשות, פרוסת לחם מלא וחצי אבוקדו", "aria-label": "מה אכלת?", oninput: (e) => (draft.text = e.target.value) });
     const btn = el("button", { className: "primary", onclick: () => analyze(btn, err, draft.text.trim()) }, "חישוב ערכים");
     body = [box, err, btn];
@@ -125,23 +166,23 @@ function addScreen() {
     } }, "חישוב ערכים");
     body = [rows, draft.foods.length < 10 && el("button", { className: "link", onclick: () => { draft.foods.push({ name: "", grams: "" }); addScreen(); } }, "עוד מוצר"), err, btn];
   }
-  show(el("div", { className: "row" }, el("h1", {}, "מה אכלת?"), el("button", { className: "link", onclick: dayScreen }, "ביטול")),
-    seg([["text", "טקסט חופשי"], ["weight", "לפי משקל"]], mode, (v) => { mode = v; addScreen(); }),
+  show(nav("מה אכלת?", "ביטול", dayScreen, false),
+    seg([["text", "טקסט חופשי"], ["photo", "צילום"], ["weight", "לפי משקל"]], mode, (v) => { mode = v; addScreen(); }),
     el("section", { className: "card stack" }, body),
     el("button", { className: "link", onclick: () => reviewScreen([{ name: "", grams: null, kcal: 0, protein: 0, carbs: 0, fat: 0, source: "manual" }], mealNow()) }, "הזנה ידנית, בלי AI"),
-    el("p", { className: "muted" }, "הטקסט נשלח ל-Gemini. אל תכתבו כאן פרטים אישיים."));
+    el("p", { className: "muted foot" }, mode === "photo" ? "התמונה נשלחת ל-Gemini ולא נשמרת באתר. בלי פנים ומסמכים." : "הטקסט נשלח ל-Gemini. אל תכתבו כאן פרטים אישיים."));
 }
-function analyze(btn, err, text) {
+function analyze(btn, err, text, image = "") {
   err.textContent = "";
-  if (!text) { err.textContent = "כתוב קודם מה אכלת."; return; }
+  if (!text && !image) { err.textContent = "כתוב קודם מה אכלת."; return; }
   return busy(btn, "מחשב…", async () => {
-    const { data, error } = await sb.functions.invoke("analyze-food", { body: { text } });
+    const { data, error } = await sb.functions.invoke("analyze-food", { body: image ? { text, image } : { text } });
     if (screen !== "add") return;
     if (error) {
       let code = ""; try { code = (await error.context.json()).error; } catch { /* אין תשובה */ }
       err.textContent = AI_ERRORS[code] || "הניתוח לא הצליח. נסה שוב או הזן ידנית."; return;
     }
-    if (!data.items?.length) { err.textContent = "לא זיהיתי אוכל בטקסט. נסה לנסח אחרת."; return; }
+    if (!data.items?.length) { err.textContent = image ? "לא זיהיתי אוכל בתמונה. נסה תמונה ברורה יותר." : "לא זיהיתי אוכל בטקסט. נסה לנסח אחרת."; return; }
     reviewScreen(data.items.map((i) => ({ name: i.name, grams: r1(i.grams), estimated: i.estimated, source: "ai",
       per: { kcal: i.kcal100, protein: i.protein100, carbs: i.carbs100, fat: i.fat100 },
       ...Object.fromEntries(["kcal", "protein", "carbs", "fat"].map((k) => [k, r1(i[k + "100"] * i.grams / 100)])) })), mealNow());
@@ -152,8 +193,8 @@ function reviewScreen(items, meal, editId = null) {
   screen = "review";
   // שינוי משקל מחשב מחדש את הערכים לפי היחס המקורי
   for (const it of items) if (!it.per && it.grams > 0) it.per = Object.fromEntries(["kcal", "protein", "carbs", "fat"].map((k) => [k, it[k] * 100 / it.grams]));
-  const total = el("p", { className: "muted" }), err = el("p", { className: "err", role: "alert" });
-  const refresh = () => (total.textContent = `סך הכול ${Math.round(items.reduce((t, i) => t + (Number(i.kcal) || 0), 0))} קלוריות`);
+  const total = el("b"), err = el("p", { className: "err", role: "alert" });
+  const refresh = () => (total.textContent = `${Math.round(items.reduce((t, i) => t + (Number(i.kcal) || 0), 0))} קלוריות`);
   const cards = items.map((it) => {
     const inputs = {}, warn = el("p", { className: "err" });
     const check = () => { const calc = it.protein * 4 + it.carbs * 4 + it.fat * 9; warn.textContent = calc > it.kcal * 1.25 + 40 ? "הקלוריות נמוכות מדי ביחס לערכים. כדאי לבדוק." : ""; };
@@ -168,10 +209,10 @@ function reviewScreen(items, meal, editId = null) {
       inputs[k] = f.input; return f.node;
     };
     const name = field("מוצר", { value: it.name, maxLength: 120, oninput: (e) => (it.name = e.target.value) });
-    const nodes = [name.node, el("div", { className: "nums" }, numIn("grams", it.estimated ? "גרם (הערכה)" : "גרם"), numIn("kcal", "קלוריות"), el("span")),
+    const nodes = [name.node, el("div", { className: "two" }, numIn("grams", it.estimated ? "גרם (הערכה)" : "גרם"), numIn("kcal", "קלוריות")),
       el("div", { className: "nums" }, MACROS.map(([k, t]) => numIn(k, t)))];
     check();
-    return el("div", { className: "item" }, nodes, warn, items.length > 1 && el("button", { className: "link danger", onclick: () => reviewScreen(items.filter((x) => x !== it), meal) }, "הסרת המוצר"));
+    return el("section", { className: "card item" }, nodes, warn, items.length > 1 && el("button", { className: "link danger", onclick: () => reviewScreen(items.filter((x) => x !== it), meal) }, "הסרת המוצר"));
   });
   const btn = el("button", { className: "primary", onclick: () => {
     err.textContent = "";
@@ -187,9 +228,9 @@ function reviewScreen(items, meal, editId = null) {
   } }, "שמירה");
   const pickMeal = () => seg(Object.entries(MEALS), meal, (v) => { meal = v; const n = pickMeal(); mealSeg.replaceWith(n); mealSeg = n; });
   let mealSeg = pickMeal();
-  show(el("div", { className: "row" }, el("h1", {}, editId ? "עריכה" : "בדיקה לפני שמירה"), el("button", { className: "link", onclick: editId ? dayScreen : addScreen }, "חזרה")),
-    items.some((i) => i.estimated) && el("p", { className: "muted" }, "המשקלים הם הערכה. תקן אותם, והערכים יתעדכנו לבד."),
-    mealSeg, el("section", { className: "card stack" }, total, cards), err, btn,
+  show(nav(editId ? "עריכה" : "בדיקה לפני שמירה", "חזרה", editId ? dayScreen : addScreen),
+    items.some((i) => i.estimated) && el("p", { className: "muted foot" }, "המשקלים הם הערכה. תקן אותם, והערכים יתעדכנו לבד."),
+    mealSeg, cards, el("div", { className: "total" }, "סך הכול", total), err, btn,
     editId && el("button", { className: "link danger", onclick: (e) => {
       const b = e.currentTarget;
       if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "ללחוץ שוב כדי למחוק"; return; }
@@ -208,7 +249,7 @@ function settingsScreen() {
   const name = field("השם שיוצג", { value: self.display_name, maxLength: 30, required: true });
   const pass = field("סיסמה חדשה", { type: "password", autocomplete: "new-password", minLength: 10, required: true, dir: "ltr" });
   const b1 = el("button", { className: "primary" }, "שמירת השם"), b2 = el("button", { className: "primary" }, "החלפת סיסמה");
-  show(el("div", { className: "row" }, el("h1", {}, "הגדרות"), el("button", { className: "link", onclick: dayScreen }, "חזרה")),
+  show(nav("הגדרות", "חזרה", dayScreen),
     el("form", { className: "card stack", onsubmit: (e) => { e.preventDefault(); const v = name.input.value.trim(); if (v) busy(b1, "שומר…", async () => {
       const { data, error } = await sb.from("members").update({ display_name: v }).eq("user_id", me).select("user_id");
       if (error || !data.length) { toast("השמירה נכשלה."); return; } self.display_name = v; toast("השם נשמר");
