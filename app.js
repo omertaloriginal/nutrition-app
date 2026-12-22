@@ -36,6 +36,15 @@ function svg(tag, attrs, ...kids) {
   n.append(...kids); return n;
 }
 const icon = (name, size = 22) => svg("svg", { viewBox: "0 0 24 24", width: size, height: size, fill: "none", stroke: "currentColor", "stroke-width": 2.2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
+Object.assign(ICONS, { food: "M7 3v7a2.5 2.5 0 01-2.5-2.5V3M4.5 3M9.5 3v4.5A2.5 2.5 0 017 10v11M17 21v-7h-3V8c0-3 1.500-5 3-5v11", lift: "M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12", chart: "M4 20V11M10 20V5M16 20v-7M21 20H3" });
+const dock = (current, action) => el("div", { className: "dock" }, action, el("nav", { className: "tabs", "aria-label": "ראשי" },
+  [["day", "אוכל", "food", dayScreen], ["workouts", "אימונים", "lift", workoutsScreen], ["trends", "מגמות", "chart", trendsScreen]].map(([k, t, i, go]) =>
+    el("button", { ...(k === current ? { "aria-current": "page" } : {}), onclick: go }, icon(i, 24), t))));
+const twice = (label, fn) => el("button", { className: "link danger", onclick: (e) => {
+  const b = e.currentTarget;
+  if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "ללחוץ שוב כדי למחוק"; return; }
+  busy(b, "מוחק…", fn);
+} }, label);
 const nav = (title, label, back, arrow = true) => el("div", { className: "nav" }, el("button", { className: "link", onclick: back }, arrow && icon("right", 20), label), el("h1", {}, title));
 // טבעת: חלקו של כל רכיב בקלוריות
 function ring(parts) {
@@ -104,14 +113,14 @@ async function dayScreen() {
       el("input", { type: "date", value: day, max, "aria-label": "תאריך", onchange: (e) => go(e.target.value) }),
       el("button", { className: "round", "aria-label": "היום הבא", disabled: day >= max, onclick: () => go(shiftDay(day, 1)) }, icon("left"))),
   ];
-  if (error) { show(head, el("div", { className: "card stack" }, el("p", {}, "לא הצלחנו לטעון את היום הזה."), el("button", { className: "primary", onclick: dayScreen }, "לנסות שוב"))); return; }
+  if (error) { show(head, el("div", { className: "card stack" }, el("p", {}, "לא הצלחנו לטעון את היום הזה."), el("button", { className: "primary", onclick: dayScreen }, "לנסות שוב")), dock("day")); return; }
   const sum = (k, rows = data) => rows.reduce((t, e) => t + Number(e[k]), 0);
-  const mine = viewing === me;
-  show(head,
+  const mine = viewing === me, slot = el("div", { hidden: true });
+  show(head, slot,
     el("section", { className: "card sum" },
       el("div", { className: "ring" }, ring(MACROS.map(([k, , c, f]) => [c, sum(k) * f])), el("p", { className: "kcal" }, Math.round(sum("kcal")).toLocaleString("he-IL"), el("small", {}, "קלוריות"))),
       el("div", { className: "macros" }, MACROS.map(([k, t, c]) => el("div", {}, el("span", {}, el("span", { className: "dot " + c }), t), el("b", {}, Math.round(sum(k)) + " ג׳"))))),
-    mine && el("div", { className: "dock" }, el("button", { className: "primary", onclick: addScreen }, "הוספת אוכל")),
+    dock("day", mine && el("button", { className: "primary", onclick: addScreen }, "הוספת אוכל")),
     data.length ? Object.entries(MEALS).map(([m, t]) => {
       const rows = data.filter((e) => e.meal === m);
       return rows.length > 0 && el("section", { className: "group" },
@@ -120,6 +129,7 @@ async function dayScreen() {
           el("span", {}, e.name, el("span", { className: "muted" }, [e.grams != null && r1(e.grams) + " ג׳", "ח " + r1(e.protein), "פ " + r1(e.carbs), "ש " + r1(e.fat)].filter(Boolean).join(" · "))),
           el("span", { className: "end" }, Math.round(e.kcal), mine && icon("left", 16))))));
     }) : el("p", { className: "muted center" }, mine ? "עוד לא הוזן אוכל ביום הזה." : "לא הוזן אוכל ביום הזה."));
+  if (mine && day === max) weighReminder(slot);
 }
 
 // מקטין את התמונה לפני השליחה. הציור מחדש גם מוחק ממנה את פרטי המיקום
@@ -133,10 +143,23 @@ async function shrink(file) {
     return c.toDataURL("image/jpeg", 0.8);
   } finally { URL.revokeObjectURL(src); }
 }
-let mode = "text";
+let mode = "text", recent = null;
+// מה שהוזן הכי הרבה ב-60 הימים האחרונים, עם הכמות האחרונה
+async function loadRecent() {
+  const { data, error } = await sb.from("food_entries").select("name,grams,kcal,protein,carbs,fat").eq("user_id", me).gte("day", shiftDay(localDay(), -60)).order("created_at", { ascending: false }).limit(500);
+  if (error) { console.error(error); return []; }
+  const seen = new Map();
+  for (const f of data) { const hit = seen.get(f.name); hit ? hit.n++ : seen.set(f.name, { n: 1, f }); }
+  return [...seen.values()].sort((a, b) => b.n - a.n).slice(0, 8).map((x) => x.f);
+}
 const draft = { photo: "", note: "", text: "", foods: [{ name: "", grams: "" }] };
 const resetDraft = () => { draft.photo = draft.note = draft.text = ""; draft.foods = [{ name: "", grams: "" }]; };
+const recentBox = el("section", { className: "group" });
+const recentList = () => recent?.length ? [el("div", { className: "row" }, el("h2", {}, "אכלת לאחרונה")), el("div", { className: "card list" }, recent.map((f) => el("button", { className: "entry", onclick: () => reviewScreen([{ ...f, source: "manual" }], mealNow()) },
+  el("span", {}, f.name, f.grams != null && el("span", { className: "muted" }, r1(f.grams) + " ג׳")), el("span", { className: "end" }, Math.round(f.kcal), icon("left", 16)))))] : [];
 function addScreen() {
+  recentBox.replaceChildren(...recentList());
+  if (screen !== "add") { recent = null; loadRecent().then((list) => { recent = list; if (screen === "add") recentBox.replaceChildren(...recentList()); }); }
   screen = "add";
   const err = el("p", { className: "err", role: "alert" });
   let body;
@@ -170,7 +193,7 @@ function addScreen() {
     seg([["text", "טקסט חופשי"], ["photo", "צילום"], ["weight", "לפי משקל"]], mode, (v) => { mode = v; addScreen(); }),
     el("section", { className: "card stack" }, body),
     el("button", { className: "link", onclick: () => reviewScreen([{ name: "", grams: null, kcal: 0, protein: 0, carbs: 0, fat: 0, source: "manual" }], mealNow()) }, "הזנה ידנית, בלי AI"),
-    el("p", { className: "muted foot" }, mode === "photo" ? "התמונה נשלחת ל-Gemini ולא נשמרת באתר. בלי פנים ומסמכים." : "הטקסט נשלח ל-Gemini. אל תכתבו כאן פרטים אישיים."));
+    el("p", { className: "muted foot" }, mode === "photo" ? "התמונה נשלחת ל-Gemini ולא נשמרת באתר. בלי פנים ומסמכים." : "הטקסט נשלח ל-Gemini. אל תכתבו כאן פרטים אישיים."), recentBox);
 }
 function analyze(btn, err, text, image = "") {
   err.textContent = "";
@@ -231,15 +254,11 @@ function reviewScreen(items, meal, editId = null) {
   show(nav(editId ? "עריכה" : "בדיקה לפני שמירה", "חזרה", editId ? dayScreen : addScreen),
     items.some((i) => i.estimated) && el("p", { className: "muted foot" }, "המשקלים הם הערכה. תקן אותם, והערכים יתעדכנו לבד."),
     mealSeg, cards, el("div", { className: "total" }, "סך הכול", total), err, btn,
-    editId && el("button", { className: "link danger", onclick: (e) => {
-      const b = e.currentTarget;
-      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "ללחוץ שוב כדי למחוק"; return; }
-      busy(b, "מוחק…", async () => {
-        const { error } = await sb.from("food_entries").delete().eq("id", editId);
-        if (error) { toast("המחיקה נכשלה. נסה שוב."); return; }
-        await dayScreen(); toast("נמחק");
-      });
-    } }, "מחיקה"));
+    editId && twice("מחיקה", async () => {
+      const { error } = await sb.from("food_entries").delete().eq("id", editId);
+      if (error) { toast("המחיקה נכשלה. נסה שוב."); return; }
+      await dayScreen(); toast("נמחק");
+    }));
   refresh();
 }
 
@@ -265,6 +284,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !me) return;
   const now = localDay();
   if (screen === "day") { if (day === today) day = now; dayScreen(); }
+  if (screen === "workouts") workoutsScreen();
   today = now;
 });
 
