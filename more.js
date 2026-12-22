@@ -2,7 +2,10 @@
 // אימונים, משקל גוף וגרפים. נטען אחרי app.js ומשתמש בפונקציות שלו.
 const shortDate = (d) => { const [, m, x] = d.split("-").map(Number); return `${x}.${m}`; };
 const longDate = (d) => d === localDay() ? "היום" : d === shiftDay(localDay(), -1) ? "אתמול" : new Date(d + "T12:00").toLocaleDateString("he-IL", { weekday: "long", day: "numeric", month: "numeric" });
-const setText = (s) => (s.kg ? `${s.kg} ק״ג × ${s.reps}` : `${s.reps} חזרות`);
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
+const setText = (s) => s.reps ? (s.kg ? `${s.kg} ק״ג × ${s.reps}` : `${s.reps} חזרות`) : [s.kg && `${s.kg} ק״ג`, s.km && `${s.km} ק״מ`, s.sec && `${clock(s.sec)} דק׳`].filter(Boolean).join(", ") || "סט";
+const KINDS = { strength: "כוח", run: "ריצה", walk: "הליכה", barre: "בר" };
+const cardioText = (w) => [w.km && `${Number(w.km)} ק״מ`, w.minutes && `${Number(w.minutes)} דק׳`, w.kind !== "barre" && w.km && w.minutes && `${clock(Math.round((w.minutes * 60) / w.km))} דק׳ לק״מ`].filter(Boolean).join(" · ");
 const personSeg = (redraw) => members.length > 1 && seg(members.map((m) => [m.user_id, m.display_name]), viewing, (v) => { viewing = v; redraw(); });
 const failCard = (retry) => el("div", { className: "card stack" }, el("p", {}, "לא הצלחנו לטעון את הנתונים."), el("button", { className: "primary", onclick: retry }, "לנסות שוב"));
 
@@ -18,24 +21,117 @@ async function workoutsScreen() {
   const { data, error } = await sb.from("workouts").select("*").eq("user_id", viewing).order("day", { ascending: false }).order("created_at", { ascending: false }).limit(60);
   if (id !== loadId || screen !== "workouts") return;
   const mine = viewing === me, pending = mine && readDraft();
+  const open = (w) => w.external_id ? importedScreen(w) : w.kind === "strength" ? workoutScreen(structuredClone(w), data) : cardioScreen({ ...w });
   show(el("h1", {}, "אימונים"), personSeg(workoutsScreen),
+    pending && el("button", { className: "card entry remind", onclick: () => workoutScreen(pending, data) }, el("span", {}, "המשך האימון", el("span", { className: "muted" }, pending.title || "אימון כוח שלא נשמר")), icon("left", 16)),
     error ? failCard(workoutsScreen) : !data.length ? el("p", { className: "muted center" }, "עוד לא תועד אימון.") :
-      data.map((w) => el(mine ? "button" : "section", { className: "card workout", ...(mine ? { onclick: () => workoutScreen(structuredClone(w), data) } : {}) },
+      data.map((w) => el(mine ? "button" : "section", { className: "card workout", ...(mine ? { onclick: () => open(w) } : {}) },
         el("div", { className: "row" }, el("h2", {}, w.title), el("span", { className: "muted" }, longDate(w.day))),
+        w.kind !== "strength" && el("p", {}, [w.title !== KINDS[w.kind] && KINDS[w.kind], cardioText(w)].filter(Boolean).join(" · ")),
         w.exercises.map((x) => el("p", {}, x.name, el("span", { className: "muted" }, x.sets.map(setText).join(" · ")))))),
-    dock("workouts", mine && !error && el("button", { className: "primary", onclick: () => pending ? workoutScreen(pending, data) : newWorkout(data) }, pending ? "המשך האימון" : "אימון חדש")));
+    dock("workouts", mine && !error && el("button", { className: "primary", onclick: () => newWorkout(data, pending) }, "אימון חדש")));
 }
 
-function newWorkout(history) {
-  const seen = new Map(); for (const w of history) if (!seen.has(w.title)) seen.set(w.title, w);
+function newWorkout(history, pending) {
+  const seen = new Map(); for (const w of history) if (w.kind === "strength") if (!seen.has(w.title)) seen.set(w.title, w);
   const begin = (w) => workoutScreen({ title: w?.title ?? "", day: localDay(), exercises: w ? w.exercises.map((x) => ({ name: x.name, sets: x.sets.map(blankSet) })) : [{ name: "", sets: [blankSet()] }] }, history);
-  if (!seen.size) return begin();
   screen = "pick";
   show(nav("אימון חדש", "ביטול", workoutsScreen, false),
-    el("section", { className: "group" }, el("div", { className: "row" }, el("h2", {}, "להתחיל מאימון קודם")),
+    el("div", { className: "card list" }, Object.entries(KINDS).map(([k, t]) => el("button", { className: "entry", onclick: () => k !== "strength" ? cardioScreen({ kind: k, title: t, day: localDay() }) : pending ? workoutScreen(pending, history) : begin() },
+      el("span", {}, t, k === "strength" && el("span", { className: "muted" }, pending ? "יש אימון שלא נשמר, ממשיכים ממנו" : "תרגילים, סטים ומשקלים")), icon("left", 16)))),
+    !pending && seen.size > 0 && el("section", { className: "group" }, el("div", { className: "row" }, el("h2", {}, "להתחיל מאימון קודם")),
       el("div", { className: "card list" }, [...seen.values()].slice(0, 8).map((w) => el("button", { className: "entry", onclick: () => begin(w) },
         el("span", {}, w.title, el("span", { className: "muted" }, w.exercises.map((x) => x.name).join(", "))), el("span", { className: "end" }, shortDate(w.day), icon("left", 16)))))),
-    el("button", { className: "primary", onclick: () => begin() }, "אימון ריק"));
+    el("button", { className: "link", onclick: hevyScreen }, "ייבוא מ-Hevy"));
+}
+
+function cardioScreen(w) {
+  screen = "cardio";
+  const isNew = !w.id, dist = w.kind !== "barre", err = el("p", { className: "err", role: "alert" }), pace = el("p", { className: "muted" }), btn = el("button", { className: "primary" }, "שמירה");
+  const refresh = () => (pace.textContent = dist && w.km > 0 && w.minutes > 0 ? `קצב: ${clock(Math.round((w.minutes * 60) / w.km))} דקות לק״מ` : "");
+  const num = (k, label, max) => field(label, { type: "number", inputMode: "decimal", min: 0, max, step: "any", value: w[k] ?? "", oninput: (e) => { w[k] = e.target.value; refresh(); } }).node;
+  const title = field("שם (לא חובה)", { value: w.title === KINDS[w.kind] ? "" : w.title, maxLength: 60, placeholder: KINDS[w.kind], oninput: (e) => (w.title = e.target.value) });
+  const date = field("תאריך", { type: "date", value: w.day, max: localDay(), required: true, onchange: (e) => (w.day = e.target.value) });
+  show(nav(KINDS[w.kind], "חזרה", workoutsScreen),
+    el("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); err.textContent = "";
+      const km = dist ? Number(w.km) || null : null, minutes = Number(w.minutes) || null;
+      if (!km && !minutes) { err.textContent = dist ? "צריך מרחק או זמן." : "צריך זמן בדקות."; return; }
+      busy(btn, "שומר…", async () => {
+        const row = { kind: w.kind, title: w.title.trim() || KINDS[w.kind], day: w.day, km, minutes, exercises: [] };
+        const { data, error } = isNew ? await sb.from("workouts").insert(row).select("id") : await sb.from("workouts").update(row).eq("id", w.id).select("id");
+        if (error || !data.length) { console.error(error); err.textContent = "השמירה נכשלה, ומה שהזנת עדיין כאן. נסה שוב."; return; }
+        await workoutsScreen(); toast("האימון נשמר");
+      });
+    } }, el("section", { className: "card stack" }, el("div", { className: "two" }, dist && num("km", "קילומטרים", 500), num("minutes", "דקות", 1440), !dist && date.node), pace, dist && date.node, title.node), err, btn),
+    !isNew && removeWorkout(w));
+  refresh();
+}
+const removeWorkout = (w) => twice("מחיקת האימון", async () => {
+  const { error } = await sb.from("workouts").delete().eq("id", w.id);
+  if (error) { toast("המחיקה נכשלה. נסה שוב."); return; } await workoutsScreen(); toast("נמחק");
+});
+function importedScreen(w) {
+  screen = "imported";
+  show(nav(w.title, "חזרה", workoutsScreen), el("p", { className: "muted foot" }, `${longDate(w.day)}. יובא מ-Hevy, לכן עורכים אותו שם ומייבאים שוב.`),
+    cardioText(w) && el("p", { className: "card" }, cardioText(w)),
+    w.exercises.map((x) => el("section", { className: "card" }, el("h2", {}, x.name), x.sets.map((t, i) => el("p", { className: "muted" }, `${i + 1}. ${setText(t)}`)))), removeWorkout(w));
+}
+
+/* ---------- ייבוא מ-Hevy ---------- */
+function parseCsv(text) {
+  const rows = [[]]; let cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c === '"' && text[i + 1] === '"') { cell += c; i++; } else if (c === '"') quoted = false; else cell += c; }
+    else if (c === '"') quoted = true;
+    else if (c === ",") { rows.at(-1).push(cell); cell = ""; }
+    else if (c === "\n") { rows.at(-1).push(cell.replace(/\r$/, "")); cell = ""; rows.push([]); }
+    else cell += c;
+  }
+  if (cell || rows.at(-1).length) rows.at(-1).push(cell);
+  return rows.filter((r) => r.length > 1);
+}
+function hevyDate(t) { // "22 Dec 2026, 18:05" או תאריך ISO
+  const m = /^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4}),? (\d{1,2}):(\d{2})/.exec(t.trim());
+  const d = m ? new Date(+m[3], ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[2].toLowerCase()), +m[1], +m[4], +m[5]) : /^\d{4}-\d{2}-\d{2}/.test(t) ? new Date(t.replace(" ", "T")) : new Date(NaN);
+  return isNaN(d) || d.getFullYear() < 2000 ? null : d;
+}
+function readHevy(text) {
+  const [head, ...rows] = parseCsv(text.replace(/^\uFEFF/, "")), col = Object.fromEntries((head ?? []).map((h, i) => [h.trim(), i]));
+  if (!["title", "start_time", "exercise_title"].every((k) => k in col)) throw new Error("format");
+  const found = new Map(), pos = (v, f = 1) => Math.round((Number(v) || 0) * f * 100) / 100;
+  for (const r of rows) {
+    const v = (k) => r[col[k]] ?? "", at = hevyDate(v("start_time")); if (!at) throw new Error("date");
+    const day = localDay(at), key = `hevy:${day}T${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+    if (!found.has(key)) { const end = hevyDate(v("end_time")), min = end ? Math.round((end - at) / 60000) : 0; found.set(key, { user_id: me, external_id: key, day, title: v("title").trim().slice(0, 60) || "אימון", minutes: min > 0 && min <= 1440 ? min : null, exercises: [] }); }
+    const w = found.get(key), name = v("exercise_title").trim().slice(0, 60); if (!name) continue;
+    let x = w.exercises.at(-1); if (x?.name !== name) w.exercises.push((x = { name, sets: [] }));
+    const set = { kg: "weight_lbs" in col ? pos(v("weight_lbs"), 0.45359237) : pos(v("weight_kg")), reps: pos(v("reps")) };
+    const km = "distance_miles" in col ? pos(v("distance_miles"), 1.609344) : pos(v("distance_km")), sec = pos(v("duration_seconds")); if (km) set.km = km; if (sec) set.sec = sec;
+    x.sets.push(set);
+  }
+  return [...found.values()].filter((w) => w.exercises.length).map((w) => {
+    // אימון שכולו ריצה או הליכה נספר בקילומטרים
+    const sets = w.exercises.flatMap((x) => x.sets), names = w.exercises.map((x) => x.name), all = (re) => names.every((n) => re.test(n)), km = pos(sets.reduce((t, x) => t + (x.km ?? 0), 0)), sec = sets.reduce((t, x) => t + (x.sec ?? 0), 0);
+    const kind = sets.some((x) => x.reps) || !km ? "strength" : all(/walk|hik|הליכה/i) ? "walk" : all(/run|treadmill|jog|ריצה/i) ? "run" : "strength";
+    return { ...w, kind, km: kind === "strength" ? null : km, minutes: kind !== "strength" && sec ? Math.round(sec / 6) / 10 : w.minutes };
+  });
+}
+function hevyScreen() {
+  screen = "hevy";
+  const err = el("p", { className: "err", role: "alert" }), btn = el("button", { className: "primary", onclick: () => file.click() }, "בחירת הקובץ");
+  const file = el("input", { type: "file", accept: ".csv,text/csv", hidden: true, onchange: () => { const f = file.files[0]; if (!f) return; err.textContent = ""; busy(btn, "מייבא…", async () => {
+    let list; try { list = readHevy(await f.text()); } catch (e) { console.error(e); err.textContent = e.message === "date" ? "לא הצלחתי לקרוא את התאריכים בקובץ. שלח לקלוד את השורה הראשונה והשנייה ממנו." : "זה לא קובץ האימונים של Hevy. בייצוא צריך לבחור Export Workouts."; return; } finally { file.value = ""; }
+    if (!list.length) { err.textContent = "אין אימונים בקובץ."; return; }
+    for (let i = 0; i < list.length; i += 100) {
+      const { error } = await sb.from("workouts").upsert(list.slice(i, i + 100), { onConflict: "user_id,external_id" });
+      if (error) { console.error(error); err.textContent = "הייבוא נעצר באמצע. אפשר לייבא שוב, שום אימון לא ייכנס פעמיים."; return; }
+    }
+    viewing = me; await workoutsScreen(); toast(list.length === 1 ? "אימון אחד יובא" : `${list.length} אימונים יובאו`);
+  }); } });
+  show(nav("ייבוא מ-Hevy", "חזרה", workoutsScreen), el("section", { className: "card stack" },
+    el("p", {}, "באפליקציית Hevy: Profile, אחר כך Settings, אחר כך Export & Import Data, ואז Export Workouts."), el("p", {}, "שמור את הקובץ בטלפון ובחר אותו כאן."),
+    el("p", { className: "muted" }, "אפשר לייבא שוב מתי שרוצים: אימונים חדשים יתווספו, וקיימים יתעדכנו."), file, err, btn));
 }
 
 function workoutScreen(w, history) {
@@ -95,7 +191,7 @@ async function trendsScreen() {
   screen = "trends"; const id = ++loadId, to = localDay(), from = shiftDay(to, 1 - range), who = viewing;
   const get = (t, cols, key) => allRows(() => sb.from(t).select(cols).eq("user_id", who).gte("day", from).lte("day", to).order("day").order(key));
   let food, checks, workouts;
-  try { [food, checks, workouts] = await Promise.all([get("food_entries", "day,kcal,protein,carbs,fat", "id"), allRows(() => sb.from("body_checks").select("*").eq("user_id", who).order("day")), get("workouts", "day,exercises", "id")]); }
+  try { [food, checks, workouts] = await Promise.all([get("food_entries", "day,kcal,protein,carbs,fat", "id"), allRows(() => sb.from("body_checks").select("*").eq("user_id", who).order("day")), get("workouts", "day,kind,km,exercises", "id")]); }
   catch (e) { console.error(e); if (id === loadId && screen === "trends") show(el("h1", {}, "מגמות"), personSeg(trendsScreen), failCard(trendsScreen), dock("trends")); return; }
   if (id !== loadId || screen !== "trends") return;
   const mine = who === me, days = Array.from({ length: range }, (_, i) => shiftDay(from, i)), byDay = new Map();
@@ -106,6 +202,8 @@ async function trendsScreen() {
   const best = new Map();
   for (const w of workouts) for (const x of w.exercises) { const kg = Math.max(...x.sets.map((s) => Number(s.kg) || 0)); if (kg > 0) { const m = best.get(x.name) ?? best.set(x.name, new Map()).get(x.name); m.set(w.day, Math.max(m.get(w.day) ?? 0, kg)); } }
   const lifts = [...best.keys()].sort((a, b) => best.get(b).size - best.get(a).size); if (!best.has(pickedExercise)) pickedExercise = lifts[0] ?? "";
+  const kmSum = (k) => workouts.reduce((t, w) => t + (w.kind === k ? Number(w.km) || 0 : 0), 0), kmDays = new Map();
+  for (const w of workouts) if (w.km) kmDays.set(w.day, r1((kmDays.get(w.day) ?? 0) + Number(w.km)));
   const card = (title, big, note, ...body) => el("section", { className: "card stack" }, el("div", {}, el("h2", {}, title), big && el("p", { className: "big" }, big), note && el("p", { className: "muted" }, note)), ...body);
   const liftBox = el("div", { className: "stack" });
   const drawLift = () => liftBox.replaceChildren(lineChart(days, best.get(pickedExercise), "ק״ג"));
@@ -115,7 +213,8 @@ async function trendsScreen() {
       full.length > 0 && barChart(days, new Map([...byDay].map(([d, v]) => [d, Math.round(v.kcal)])), "קלוריות")),
     full.length > 0 && card("ממוצע יומי", "", "", el("div", { className: "macros" }, MACROS.map(([k, t, c]) => el("div", {}, el("span", {}, el("span", { className: "dot " + c }), t), el("b", {}, avg(k) + " ג׳"))))),
     bodyCard(checks, days, mine, card),
-    card("אימונים", String(workouts.length), workouts.length ? "אימונים בתקופה" : "אין עדיין אימונים בתקופה הזאת."),
+    card("אימונים", String(workouts.length), workouts.length ? "אימונים בתקופה" : "אין עדיין אימונים בתקופה הזאת.", workouts.length > 0 && el("div", { className: "macros" }, Object.entries(KINDS).map(([k, t]) => { const n = workouts.filter((w) => w.kind === k).length; return n > 0 && el("div", {}, el("span", {}, t), el("b", {}, String(n))); }))),
+    kmDays.size > 0 && card("ריצות והליכות", `${r1(kmSum("run") + kmSum("walk"))} ק״מ`, [kmSum("run") && `ריצה ${r1(kmSum("run"))}`, kmSum("walk") && `הליכה ${r1(kmSum("walk"))}`].filter(Boolean).join(" · "), barChart(days, kmDays, "ק״מ")),
     pickedExercise && card("התקדמות בתרגיל", "", "המשקל הכבד ביותר בכל אימון", el("select", { "aria-label": "תרגיל", onchange: (e) => { pickedExercise = e.target.value; drawLift(); } }, lifts.map((n) => el("option", { value: n, selected: n === pickedExercise }, n))), liftBox),
     dock("trends"));
 }
